@@ -17,6 +17,11 @@ MLP/PANNs/VGGish tablosuyla doğrudan karşılaştırılır. Çıktı düzeni de
     python src/train_cnn.py --emb-dir /kaggle/working/emb_mel --seeds 1 2 3 4 5
     python src/train_cnn.py --emb-dir $EMB --arch resnet34 --epochs 80 --patience 15 --lr 1e-3 \
         --mixup 0.3 --ema 0.999 --drop-path 0.1 --gain-db 6 --crop-sec 15 --pos-weight --seeds 1
+
+Etiket alt kümesi: --tags deep summer ... (veya --tags-file dosya.txt, satır başına bir etiket) verilirse
+model yalnızca bu etiketler için çıkış katmanıyla eğitilir. Şarkılar elenmez (o etiketlerden hiçbirini
+taşımayan şarkılar negatif örnek olarak kalır), test seti tam modelle aynı olduğundan etiket başına
+PR-AUC doğrudan karşılaştırılır (bkz. compare_tag_groups.py). --run-name çıktı klasörünün adını belirler.
 """
 import argparse
 import csv
@@ -187,7 +192,7 @@ def train_one(prep, args, device, seed, save_dir):
     rng = np.random.default_rng(seed)
     data, vocab, mean, std = prep["data"], prep["vocab"], prep["mean"], prep["std"]
     tr, va, te = data["train"], data["validation"], data["test"]
-    name = MODEL_NAME[args.arch]
+    name = args.run_name or MODEL_NAME[args.arch]
     cfg = {"arch": args.arch, "width": args.width, "dropout": args.dropout, "drop_path": args.drop_path,
            "n_mels": int(tr["x"].shape[1]), "rnn_hidden": args.rnn_hidden, "rnn_layers": args.rnn_layers}
     net = build_model(cfg, len(vocab)).to(device)
@@ -285,7 +290,7 @@ def train_one(prep, args, device, seed, save_dir):
     result = {"model": name, "seed": seed, "roc_auc": roc, "pr_auc": pr, "f1_macro": f1,
               "pr_auc_baseline": float(prevalence[valid].mean()), "best_epoch": best_epoch,
               "embedding_dim": int(et.shape[1]), "n_params": int(n_params), "n_test": int(len(pt)),
-              "n_tags_eval": int(valid.sum())}
+              "n_tags_eval": int(valid.sum()), "tags": list(vocab)}
     result.update(retrieval_eval(et, y_te))
     result["history"] = history
     print(f"[{name} seed {seed}] TEST ROC-AUC {roc:.4f} PR-AUC {pr:.4f} (baseline {result['pr_auc_baseline']:.4f}) "
@@ -337,6 +342,10 @@ def main():
     ap.add_argument("--pos-weight-max", type=float, default=20.0)
     ap.add_argument("--seeds", type=int, nargs="+", default=[42])
     ap.add_argument("--max-train", type=int, default=0, help="duman testi için ilk N eğitim şarkısı")
+    ap.add_argument("--tags", nargs="+", default=None, help="yalnızca bu etiketlerle eğit (ör. --tags deep summer)")
+    ap.add_argument("--tags-file", default=None, help="satır başına bir etiket içeren dosya (--tags yerine)")
+    ap.add_argument("--run-name", default=None,
+                    help="çıktı/özet adı (varsayılan mimari adı, ör. resnet34); alt küme koşularında ör. resnet34_top10")
     args = ap.parse_args()
     if args.width is None:
         args.width = 32 if args.arch == "small" else 64
@@ -344,6 +353,16 @@ def main():
     device = "cuda" if torch.cuda.is_available() else "cpu"
     emb_dir = resolve_emb_dir(args.emb_dir)
     vocab = json.loads((emb_dir / "vocab.json").read_text())
+    subset = args.tags
+    if args.tags_file:
+        subset = [ln.strip() for ln in Path(args.tags_file).read_text().splitlines()
+                  if ln.strip() and not ln.startswith("#")]
+    if subset:
+        unknown = [t for t in subset if t not in vocab]
+        if unknown:
+            raise SystemExit(f"vocab.json'da olmayan etiket(ler): {unknown}")
+        vocab = [t for t in vocab if t in set(subset)]  # vocab sırası korunur
+        print(f"etiket alt kümesi ({len(vocab)}): {' '.join(vocab)}")
     data = load_mel(emb_dir, vocab)
     if args.max_train:
         tr = data["train"]
@@ -356,8 +375,9 @@ def main():
     prep = {"data": data, "vocab": vocab, "mean": mean, "std": std}
 
     out_root = Path(args.out_dir)
-    results = [train_one(prep, args, device, sd, out_root / MODEL_NAME[args.arch] / f"seed{sd}") for sd in args.seeds]
-    agg, diff, md = summarize(results, [MODEL_NAME[args.arch]], args.seeds)
+    name = args.run_name or MODEL_NAME[args.arch]
+    results = [train_one(prep, args, device, sd, out_root / name / f"seed{sd}") for sd in args.seeds]
+    agg, diff, md = summarize(results, [name], args.seeds)
     print("\n=== Test sonuçları (macro) ===")
     print(md)
     (out_root / "summary.json").write_text(json.dumps({"runs": results, "aggregate": agg}, indent=1))

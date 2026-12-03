@@ -1,0 +1,11 @@
+# resnet34 5 seed raporunda PR-AUC'ye göre en kötü 10 etiket ("action" ve sonrası)
+action
+slow
+drama
+background
+movie
+nature
+retro
+hopeful
+sexy
+travel

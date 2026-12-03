@@ -1,0 +1,11 @@
+# resnet34 5 seed raporunda PR-AUC'ye göre en iyi 10 etiket ("action"dan önceki satırlar)
+deep
+summer
+christmas
+children
+epic
+corporate
+film
+motivational
+dark
+happy
